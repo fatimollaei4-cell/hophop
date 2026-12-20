@@ -9,14 +9,27 @@ import urllib.request
 import urllib.parse
 import urllib.error
 
-TOKEN = os.environ.get("BOT_TOKEN", "9082106805:AAFtJZpk6QV7N58Tavkk31TL4Mxji_hgvos")
+TOKEN = os.environ.get("BOT_TOKEN", "9082106805:AAETWDcT3VL2wQmiRNCXg_ZXtC_p4T1qjnc")
 API_URL = "https://api.telegram.org/bot" + TOKEN + "/"
 
 app = Flask(__name__)
 
 DB = sqlite3.connect("hophop.db", check_same_thread=False)
 
+# ۱. اول جدول users را با ستون‌های پایه می‌سازیم
+DB.execute("""
+CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY,
+    name TEXT,
+    points INTEGER DEFAULT 0,
+    coins INTEGER DEFAULT 0,
+    hops INTEGER DEFAULT 0,
+    last_hop REAL DEFAULT 0
+)
+""")
+DB.commit()
 
+# ۲. حالا migrate را اجرا می‌کنیم (چون جدول وجود دارد، خطا نمی‌دهد)
 def migrate_db():
     cursor = DB.cursor()
     cursor.execute("PRAGMA table_info(users)")
@@ -35,27 +48,9 @@ def migrate_db():
             cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
     DB.commit()
 
-
 migrate_db()
 
-DB.execute("""
-CREATE TABLE IF NOT EXISTS users (
-    user_id INTEGER PRIMARY KEY,
-    name TEXT,
-    points INTEGER DEFAULT 0,
-    coins INTEGER DEFAULT 0,
-    hops INTEGER DEFAULT 0,
-    level INTEGER DEFAULT 1,
-    energy INTEGER DEFAULT 100,
-    last_hop REAL DEFAULT 0,
-    last_energy REAL DEFAULT 0,
-    multiplier REAL DEFAULT 1.0,
-    invited_by INTEGER DEFAULT 0,
-    invites INTEGER DEFAULT 0,
-    last_daily TEXT DEFAULT ''
-)
-""")
-
+# ۳. سایر جدول‌ها
 DB.execute("""
 CREATE TABLE IF NOT EXISTS missions (
     user_id INTEGER,
