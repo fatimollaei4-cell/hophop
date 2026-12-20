@@ -47,13 +47,12 @@ def backup_db():
 
 def restore_db():
     try:
-        url = API_URL + f"getUpdates?offset=-1"
+        url = API_URL + "getUpdates?offset=-1"
         with urllib.request.urlopen(url, timeout=30) as r:
             result = json.loads(r.read().decode("utf-8"))
         if not result.get("ok"):
             return
-        updates = result.get("result", [])
-        for u in updates:
+        for u in result.get("result", []):
             msg = u.get("message") or u.get("channel_post") or {}
             doc = msg.get("document")
             if doc and doc.get("file_name") == "hophop.db":
@@ -78,6 +77,7 @@ if not os.path.exists(DB_PATH):
 
 DB = sqlite3.connect(DB_PATH, check_same_thread=False)
 
+# ۱. اول جدول users را با ستون‌های پایه می‌سازیم (درست شد)
 DB.execute("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS users (
 DB.commit()
 
 
+# ۲. حالا migrate را اجرا می‌کنیم
 def migrate_db():
     cursor = DB.cursor()
     cursor.execute("PRAGMA table_info(users)")
@@ -112,6 +113,7 @@ def migrate_db():
 
 migrate_db()
 
+# ۳. بقیه جدول‌ها
 DB.execute("""
 CREATE TABLE IF NOT EXISTS missions (
     user_id INTEGER,
