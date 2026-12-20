@@ -12,11 +12,72 @@ import urllib.error
 TOKEN = os.environ.get("BOT_TOKEN", "9082106805:AAETWDcT3VL2wQmiRNCXg_ZXtC_p4T1qjnc")
 API_URL = "https://api.telegram.org/bot" + TOKEN + "/"
 
+BACKUP_CHANNEL_ID = -1005785120296
+
 app = Flask(__name__)
 
-DB = sqlite3.connect("hophop.db", check_same_thread=False)
+DB_PATH = "hophop.db"
 
-# ۱. اول جدول users را با ستون‌های پایه می‌سازیم
+
+def backup_db():
+    if not os.path.exists(DB_PATH):
+        return
+    try:
+        boundary = "----HopHopBoundary"
+        with open(DB_PATH, "rb") as f:
+            file_data = f.read()
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="chat_id"\r\n\r\n'
+            f"{BACKUP_CHANNEL_ID}\r\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="document"; filename="hophop.db"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8") + file_data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        req = urllib.request.Request(
+            API_URL + "sendDocument",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            print("بکاپ ارسال شد")
+    except Exception as e:
+        print("خطا در بکاپ:", e)
+
+
+def restore_db():
+    try:
+        url = API_URL + f"getUpdates?offset=-1"
+        with urllib.request.urlopen(url, timeout=30) as r:
+            result = json.loads(r.read().decode("utf-8"))
+        if not result.get("ok"):
+            return
+        updates = result.get("result", [])
+        for u in updates:
+            msg = u.get("message") or u.get("channel_post") or {}
+            doc = msg.get("document")
+            if doc and doc.get("file_name") == "hophop.db":
+                file_id = doc["file_id"]
+                url2 = API_URL + f"getFile?file_id={file_id}"
+                with urllib.request.urlopen(url2, timeout=30) as r2:
+                    r2_json = json.loads(r2.read().decode("utf-8"))
+                file_path = r2_json["result"]["file_path"]
+                dl_url = f"https://api.telegram.org/file/bot{TOKEN}/{file_path}"
+                with urllib.request.urlopen(dl_url, timeout=30) as r3:
+                    data = r3.read()
+                with open(DB_PATH, "wb") as f:
+                    f.write(data)
+                print("دیتابیس از بکاپ برگشت")
+                return
+    except Exception as e:
+        print("خطا در بازگردانی بکاپ:", e)
+
+
+if not os.path.exists(DB_PATH):
+    restore_db()
+
+DB = sqlite3.connect(DB_PATH, check_same_thread=False)
+
 DB.execute("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -29,7 +90,7 @@ CREATE TABLE IF NOT EXISTS users (
 """)
 DB.commit()
 
-# ۲. حالا migrate را اجرا می‌کنیم (چون جدول وجود دارد، خطا نمی‌دهد)
+
 def migrate_db():
     cursor = DB.cursor()
     cursor.execute("PRAGMA table_info(users)")
@@ -48,9 +109,9 @@ def migrate_db():
             cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
     DB.commit()
 
+
 migrate_db()
 
-# ۳. سایر جدول‌ها
 DB.execute("""
 CREATE TABLE IF NOT EXISTS missions (
     user_id INTEGER,
@@ -60,7 +121,6 @@ CREATE TABLE IF NOT EXISTS missions (
     PRIMARY KEY (user_id, day)
 )
 """)
-
 DB.execute("""
 CREATE TABLE IF NOT EXISTS duels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,7 +132,6 @@ CREATE TABLE IF NOT EXISTS duels (
     created REAL
 )
 """)
-
 DB.execute("""
 CREATE TABLE IF NOT EXISTS challenges (
     user_id INTEGER PRIMARY KEY,
@@ -82,6 +141,16 @@ CREATE TABLE IF NOT EXISTS challenges (
 )
 """)
 DB.commit()
+
+last_backup_time = 0
+
+
+def maybe_backup():
+    global last_backup_time
+    now = time.time()
+    if now - last_backup_time > 60:
+        last_backup_time = now
+        backup_db()
 
 
 def api(method, data=None):
@@ -210,9 +279,11 @@ def give_hop(user_id, name):
     if new_level > level:
         cursor.execute("UPDATE users SET level = ? WHERE user_id = ?", (new_level, user_id))
         DB.commit()
+        maybe_backup()
         return (f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز گرفتی!\n🪙 {gain} سکه گرفتی!\n"
                 f"🔋 ۵ انرژی مصرف شد.\n🎉 سطحت شد {new_level}!")
     DB.commit()
+    maybe_backup()
     return f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز گرفتی!\n🪙 {gain} سکه گرفتی!\n🔋 ۵ انرژی مصرف شد."
 
 
@@ -252,6 +323,7 @@ def daily(user_id, chat_id):
     cursor.execute("UPDATE users SET coins = coins + 20, points = points + 10, last_daily = ? WHERE user_id = ?",
                    (today, user_id))
     DB.commit()
+    maybe_backup()
     return "🎁 جایزه روزانه!\n🪙 ۲۰ سکه و ⭐ ۱۰ امتیاز گرفتی!"
 
 
@@ -286,11 +358,13 @@ def buy(user_id, item):
         cursor.execute("UPDATE users SET coins = coins - ?, multiplier = 2.0 WHERE user_id = ?",
                        (cost, user_id))
         DB.commit()
+        maybe_backup()
         return "✅ ضریب دو برابر فعال شد!"
     elif item == "energy":
         cursor.execute("UPDATE users SET coins = coins - ?, energy = 100, last_energy = ? WHERE user_id = ?",
                        (cost, time.time(), user_id))
         DB.commit()
+        maybe_backup()
         return "✅ انرژی پر شد!"
 
 
@@ -334,6 +408,7 @@ def claim_mission(user_id):
     cursor.execute("UPDATE missions SET claimed = 1 WHERE user_id = ? AND day = ?", (user_id, today))
     cursor.execute("UPDATE users SET coins = coins + 50, points = points + 20 WHERE user_id = ?", (user_id,))
     DB.commit()
+    maybe_backup()
     return "🎁 جایزه مأموریت!\n🪙 ۵۰ سکه و ⭐ ۲۰ امتیاز گرفتی!"
 
 
@@ -367,6 +442,7 @@ def update_challenge(user_id):
             cursor.execute("UPDATE users SET coins = coins + 100, points = points + 50 WHERE user_id = ?",
                            (user_id,))
             DB.commit()
+            maybe_backup()
             return "🎉 چالش هاپویی رو بردی!\n🪙 ۱۰۰ سکه و ⭐ ۵۰ امتیاز گرفتی!"
         return f"⏰ زمان تمام شد! فقط {hops_count}/10 هاپ زدی."
     hops_count += 1
@@ -377,6 +453,7 @@ def update_challenge(user_id):
         cursor.execute("UPDATE users SET coins = coins + 100, points = points + 50 WHERE user_id = ?",
                        (user_id,))
         DB.commit()
+        maybe_backup()
         return "🎉 چالش هاپویی رو بردی!\n🪙 ۱۰۰ سکه و ⭐ ۵۰ امتیاز گرفتی!"
     return f"🐾 {hops_count}/10 هاپ — ادامه بده!"
 
@@ -403,6 +480,7 @@ def handle_referral(user_id, name, payload):
     cursor.execute("UPDATE users SET coins = coins + 30, points = points + 15, invites = invites + 1 WHERE user_id = ?",
                    (inviter,))
     DB.commit()
+    maybe_backup()
 
 
 def duel_menu(user_id):
