@@ -101,6 +101,7 @@ def answer_callback(cid, text=""):
     try: api("answerCallbackQuery", {"callback_query_id": cid, "text": text})
     except Exception: pass
 
+# ---------- منوی کامل با دکمه‌های جدید ----------
 def main_keyboard():
     return {"keyboard": [
         [{"text": "🐰 هاپ"}, {"text": "👤 پروفایل"}],
@@ -427,4 +428,7 @@ def handle_message(message):
     if text.startswith("/start"):
         parts = text.split()
         if len(parts) > 1: handle_referral(uid, name, parts[1])
-        send(chat_id, "سلام!
+        send(chat_id, "سلام! 🐰 به بات هاپ هاپ خوش اومدی!\n\nاز دکمه‌های زیر استفاده کن:", main_keyboard())
+    elif text == "/help":
+        send(chat_id, "🐰 راهنمای هاپ هاپ\n\n🐰 هاپ\n🏆 هاپویی\n⚡ چالش هاپویی\n👤 پروفایل\n🎁 جایزه روزانه\n🛒 فروشگاه\n🎯 مأموریت\n⚔️ دوئل\n👥 دعوت دوستان\n🎰 قرعه‌کشی\n💼 کار\n🐾 حیوان خانگی\n🎁 گیفت باکس\n🏅 دستاوردها", main_keyboard())
+    elif text in ("هاپ", "هاپ هاپ", "/hop",
