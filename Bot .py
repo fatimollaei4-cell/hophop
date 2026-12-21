@@ -1,244 +1,188 @@
-            invites = invites + 1
-        WHERE user_id = ?
-    """, (inviter,))
+import os, json, time, sqlite3, random, traceback
+from flask import Flask, request, jsonify
+import urllib.request, urllib.parse, urllib.error
+
+TOKEN = os.environ.get("BOT_TOKEN", "9082106805:AAETWDcT3VL2wQmiRNCXg_ZXtC_p4T1qjnc")
+API_URL = "https://api.telegram.org/bot" + TOKEN + "/"
+app = Flask(__name__)
+DB = sqlite3.connect("hophop.db", check_same_thread=False)
+
+DB.execute("""CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY, name TEXT, points INTEGER DEFAULT 0, coins INTEGER DEFAULT 0,
+    hops INTEGER DEFAULT 0, last_hop REAL DEFAULT 0, energy INTEGER DEFAULT 100,
+    last_energy REAL DEFAULT 0, gifts INTEGER DEFAULT 0
+)""")
+DB.commit()
+
+def api(method, data=None):
+    body = urllib.parse.urlencode(data or {}).encode()
+    req = urllib.request.Request(API_URL + method, data=body, headers={"User-Agent": "HopBot/4.0"})
+    with urllib.request.urlopen(req, timeout=40) as r: res = json.loads(r.read().decode())
+    if not res.get("ok"): raise Exception(res.get("description", "API error"))
+    return res["result"]
+
+def send(chat_id, text, keyboard=None):
+    d = {"chat_id": chat_id, "text": text}
+    if keyboard: d["reply_markup"] = json.dumps(keyboard, ensure_ascii=False)
+    api("sendMessage", d)
+
+def kb():
+    return {"keyboard": [
+        [{"text": "🐰 هاپ"}, {"text": "👤 پروفایل"}],
+        [{"text": "🏆 هاپویی"}, {"text": "🎁 جایزه روزانه"}],
+        [{"text": "🎁 گیفت باکس"}, {"text": "🎰 قرعه‌کشی"}],
+        [{"text": "💼 کار"}, {"text": "🐾 حیوان خانگی"}]
+    ], "resize_keyboard": True}
+
+def get_user(uid, name):
+    cur = DB.cursor(); cur.execute("SELECT * FROM users WHERE user_id=?", (uid,))
+    if cur.fetchone() is None:
+        cur.execute("INSERT INTO users (user_id,name) VALUES (?,?)", (uid, name))
+    else:
+        cur.execute("UPDATE users SET name=? WHERE user_id=?", (name, uid))
     DB.commit()
 
+def refill(uid):
+    cur = DB.cursor(); cur.execute("SELECT energy,last_energy FROM users WHERE user_id=?", (uid,))
+    e, l = cur.fetchone(); now = time.time()
+    if e < 100:
+        g = int((now - l) / 30)
+        if g > 0:
+            cur.execute("UPDATE users SET energy=?,last_energy=? WHERE user_id=?", (min(100, e + g), now, uid)); DB.commit()
 
-def duel_menu(user_id):
-    cursor = DB.cursor()
-    cursor.execute("""
-        SELECT id, opponent, challenger_score, status
-        FROM duels
-        WHERE (challenger = ? OR opponent = ?) AND status != 'done'
-        ORDER BY id DESC LIMIT 5
-    """, (user_id, user_id))
-    rows = cursor.fetchall()
+def hop(uid, name):
+    get_user(uid, name); refill(uid); cur = DB.cursor()
+    cur.execute("SELECT last_hop,energy,points,hops FROM users WHERE user_id=?", (uid,))
+    lh, e, pts, hops = cur.fetchone(); now = time.time()
+    if now - lh < 60: return f"⏳ {int(60 - (now - lh))} ثانیه دیگر صبر کن."
+    if e < 5: return "🔋 انرژی کافی نداری!"
+    gain = random.randint(1, 5); ev = ""
+    if random.random() < 0.15:
+        gain *= 2; ev = "\n🌟 شهاب! دو برابر!"
+    cur.execute("UPDATE users SET points=points+?,coins=coins+?,hops=hops+1,energy=energy-5,last_hop=? WHERE user_id=?",
+                (gain, gain, now, uid)); DB.commit()
+    return f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز\n🪙 {gain} سکه\n🔋 -۵ انرژی{ev}"
 
-    message_text = "⚔️ دوئل‌ها\n\n"
-    if not rows:
-        message_text += "دوئلی نداری!\n"
+def profile(uid):
+    refill(uid); cur = DB.cursor()
+    cur.execute("SELECT name,points,coins,hops,energy,gifts FROM users WHERE user_id=?", (uid,))
+    n, p, c, h, e, g = cur.fetchone()
+    return f"🐰 پروفایل\n\n👤 {n}\n⭐ امتیاز: {p}\n🪙 سکه: {c}\n🐾 هاپ: {h}\n🔋 انرژی: {e}/100\n🎁 گیفت باز شده: {g}"
+
+def top():
+    cur = DB.cursor(); cur.execute("SELECT name,points FROM users ORDER BY points DESC LIMIT 10")
+    rows = cur.fetchall()
+    if not rows: return "هنوز کسی امتیازی نگرفته!"
+    return "🏆 برترین‌های هاپویی:\n\n" + "\n".join(f"{i}. {r[0]} — {r[1]}" for i, r in enumerate(rows, 1))
+
+def daily(uid):
+    cur = DB.cursor(); cur.execute("SELECT last_hop FROM users WHERE user_id=?", (uid,))
+    now = time.time(); today = time.strftime("%Y-%m-%d")
+    cur.execute("CREATE TABLE IF NOT EXISTS daily (user_id INTEGER PRIMARY KEY, day TEXT)")
+    cur.execute("SELECT day FROM daily WHERE user_id=?", (uid,)); row = cur.fetchone()
+    if row and row[0] == today: return "🎁 جایزه امروزت رو گرفتی!"
+    cur.execute("INSERT OR REPLACE INTO daily VALUES (?,?)", (uid, today))
+    cur.execute("UPDATE users SET coins=coins+20,points=points+10 WHERE user_id=?", (uid,)); DB.commit()
+    return "🎁 جایزه روزانه!\n🪙 ۲۰ سکه\n⭐ ۱۰ امتیاز"
+
+GIFTS = {
+    "عادی": (100, "📦", "🟢 عادی", "گیفت ساده", [("points",10),("points",20),("coins",20),("coins",50)]),
+    "ویژه": (300, "💠", "🔵 ویژه", "شانس بیشتر", [("points",30),("points",60),("coins",50),("coins",100)]),
+    "حماسی": (700, "💥", "🟣 حماسی", "جایزه‌های حماسی", [("points",100),("points",200),("coins",150),("coins",300)]),
+    "فوق‌العاده": (1500, "🌋", "🟠 فوق‌العاده", "جایزه‌های نادر", [("points",300),("points",600),("coins",500),("coins",1000)]),
+    "افسانه‌ای": (3000, "🏆", "🔴 افسانه‌ای", "نادرترین گیفت", [("points",1000),("points",2000),("coins",2000),("coins",5000)])
+}
+
+def gift_shop(uid):
+    cur = DB.cursor(); cur.execute("SELECT points FROM users WHERE user_id=?", (uid,)); pts = cur.fetchone()[0]
+    txt = f"🎁 فروشگاه گیفت\n⭐ پوینت تو: {pts}\n\n"
+    for k, (cost, st, tag, desc, _) in GIFTS.items():
+        txt += f"{st} گیفت {k}\n🏷 {tag}\n💰 {cost} پوینت\n📝 {desc}\n\n"
+    txt += "برای خرید بنویس: گیفت عادی / ویژه / حماسی / فوق‌العاده / افسانه‌ای"
+    return txt
+
+def buy_gift(uid, name):
+    if name not in GIFTS: return "❌ اسم گیفت نامعتبر! (عادی، ویژه، حماسی، فوق‌العاده، افسانه‌ای)"
+    cost, st, tag, desc, rewards = GIFTS[name]
+    cur = DB.cursor(); cur.execute("SELECT points FROM users WHERE user_id=?", (uid,)); pts = cur.fetchone()[0]
+    if pts < cost: return f"❌ پوینت کافی نداری! نیاز: {cost}"
+    cur.execute("UPDATE users SET points=points-?,gifts=gifts+1 WHERE user_id=?", (cost, uid)); DB.commit()
+    item, amount = random.choice(rewards)
+    if item == "points":
+        cur.execute("UPDATE users SET points=points+? WHERE user_id=?", (amount, uid)); rew = f"⭐ {amount} پوینت"
     else:
-        for row in rows:
-            message_text += f"#{row[0]} — وضعیت: {row[3]}\n"
-
-    message_text += "\nبرای شروع دوئل: دوئل <آیدی عددی حریف>"
-    return message_text
-
-
-def start_duel(challenger_id, challenger_name, opponent_id):
-    if challenger_id == opponent_id:
-        return "نمی‌تونی با خودت دوئل کنی!"
-
-    cursor = DB.cursor()
-    cursor.execute(
-        "SELECT user_id FROM users WHERE user_id = ?",
-        (opponent_id,)
-    )
-    if not cursor.fetchone():
-        return "این کاربر هنوز در بات ثبت‌نام نکرده!"
-
-    cursor.execute("""
-        INSERT INTO duels
-        (challenger, opponent, challenger_score, opponent_score, created)
-        VALUES (?, ?, 0, 0, ?)
-    """, (challenger_id, opponent_id, time.time()))
+        cur.execute("UPDATE users SET coins=coins+? WHERE user_id=?", (amount, uid)); rew = f"🪙 {amount} سکه"
     DB.commit()
-    return f"⚔️ درخواست دوئل برای کاربر {opponent_id} ثبت شد!"
+    return f"{st} گیفت {name} باز شد!\n🏷 {tag}\n📝 {desc}\n\n🎉 جایزه: {rew}"
 
+def lottery(uid):
+    cur = DB.cursor(); cur.execute("SELECT coins FROM users WHERE user_id=?", (uid,)); c = cur.fetchone()[0]
+    if c < 50: return "❌ حداقل ۵۰ سکه!"
+    cur.execute("UPDATE users SET coins=coins-50 WHERE user_id=?", (uid,)); DB.commit()
+    r = random.random()
+    if r < 0.05: cur.execute("UPDATE users SET coins=coins+1000 WHERE user_id=?", (uid,)); DB.commit(); return "🎉 جکپات! ۱۰۰۰ سکه!"
+    elif r < 0.25: cur.execute("UPDATE users SET coins=coins+200 WHERE user_id=?", (uid,)); DB.commit(); return "🎰 ۲۰۰ سکه بردی!"
+    elif r < 0.6: cur.execute("UPDATE users SET coins=coins+80 WHERE user_id=?", (uid,)); DB.commit(); return "🎰 ۸۰ سکه بردی!"
+    return "🎰 باختی!"
 
-def handle_callback(callback):
-    callback_id = callback["id"]
-    user_id = callback["from"]["id"]
-    name = callback["from"].get("first_name", "بازیکن")
-    message = callback.get("message", {})
-    chat_id = message.get("chat", {}).get("id")
-    message_id = message.get("message_id")
-    data = callback.get("data", "")
+def work(uid):
+    cur = DB.cursor(); cur.execute("CREATE TABLE IF NOT EXISTS works (user_id INTEGER PRIMARY KEY, last REAL)")
+    cur.execute("SELECT last FROM works WHERE user_id=?", (uid,)); row = cur.fetchone(); now = time.time()
+    if row and now - row[0] < 28800: return f"⏳ {int((28800 - (now - row[0])) // 3600)} ساعت مانده."
+    gain = random.randint(30, 80)
+    cur.execute("INSERT OR REPLACE INTO works VALUES (?,?)", (uid, now))
+    cur.execute("UPDATE users SET coins=coins+? WHERE user_id=?", (gain, uid)); DB.commit()
+    return f"💼 کار کردی و {gain} سکه گرفتی!"
 
-    get_user(user_id, name)
+PETS = ["🐶 سگ", "🐱 گربه", "🐰 خرگوش", "🦊 روباه", "🐼 پاندا", "🦁 شیر"]
 
-    if data == "profile":
-        result = profile(user_id)
-    elif data == "top":
-        result = leaderboard()
-    elif data == "daily":
-        result = daily(user_id, chat_id)
-    elif data == "shop":
-        result = show_shop(user_id)
-    elif data == "mission":
-        result = show_mission(user_id)
-    elif data == "duel":
-        result = duel_menu(user_id)
-    elif data == "invite":
-        result = f"👥 دعوت دوستان\n\nلینک دعوت:\n{invite_link(user_id)}"
-    elif data == "hop":
-        result, success = give_hop(user_id, name)
-        if success:
-            mission_hop_update(user_id)
-            challenge_result = update_challenge(user_id)
-            if challenge_result and chat_id:
-                send(chat_id, challenge_result, main_keyboard())
-    else:
-        result = "دستور ناشناخته."
+def pet(uid):
+    cur = DB.cursor(); cur.execute("CREATE TABLE IF NOT EXISTS pets (user_id INTEGER PRIMARY KEY, pet TEXT)")
+    cur.execute("SELECT pet FROM pets WHERE user_id=?", (uid,)); row = cur.fetchone()
+    if row: return f"🐾 حیوان خانگی تو: {row[0]}"
+    cur.execute("SELECT hops FROM users WHERE user_id=?", (uid,)); h = cur.fetchone()[0]
+    if h >= 50:
+        p = random.choice(PETS); cur.execute("INSERT INTO pets VALUES (?,?)", (uid, p)); DB.commit()
+        return f"🎉 حیوان خانگی جدیدت: {p}!"
+    return f"🐾 باید {50 - h} هاپ دیگر بزنی."
 
-    answer_callback(callback_id)
-    if chat_id and message_id:
-        edit(chat_id, message_id, result, main_keyboard())
+@app.route("/", methods=["GET"])
+def health(): return "HopHopBot is running!", 200
 
-
-def handle_message(message):
-    chat_id = message["chat"]["id"]
-    user = message.get("from", {})
-    user_id = user.get("id")
-    if user_id is None:
-        return
-
-    name = user.get("first_name", "بازیکن")
-    message_text = message.get("text", "").strip()
-    print("پیام از", user_id, ":", repr(message_text))
-
-    get_user(user_id, name)
-
-    if message_text.startswith("/start"):
-        parts = message_text.split(maxsplit=1)
-        if len(parts) > 1:
-            handle_referral(user_id, name, parts[1])
-
-        send(
-            chat_id,
-            "سلام! 🐰 به بات هاپویی خوش اومدی!\n\n"
-            "هر ۶۰ ثانیه یک بار هاپ کن و امتیاز و سکه بگیر.\n"
-            "از دکمه‌های زیر استفاده کن:",
-            main_keyboard()
-        )
-
-    elif message_text == "/help":
-        send(
-            chat_id,
-            "🐰 راهنمای هاپویی\n\n"
-            "🐰 هاپ — گرفتن امتیاز و سکه (هر ۶۰ ثانیه)\n"
-            "🏆 هاپویی — جدول برترین‌ها\n"
-            "⚡ چالش هاپویی — چالش ۱۰ دقیقه‌ای\n"
-            "👤 پروفایل — اطلاعات تو\n"
-            "🎁 جایزه روزانه\n"
-            "🛒 فروشگاه — خرید آیتم\n"
-            "🎯 مأموریت — مأموریت روزانه\n"
-            "⚔️ دوئل — ثبت درخواست دوئل\n"
-            "👥 دعوت دوستان\n\n"
-            "دستور خرید: خرید mult2 یا خرید energy\n"
-            "دستور دوئل: دوئل <آیدی عددی>",
-            main_keyboard()
-        )
-
-    elif message_text in ("هاپ", "هاپ هاپ", "/hop", "🐰 هاپ"):
-        result, success = give_hop(user_id, name)
-        send(chat_id, result, main_keyboard())
-        if success:
-            mission_hop_update(user_id)
-            challenge_result = update_challenge(user_id)
-            if challenge_result:
-                send(chat_id, challenge_result, main_keyboard())
-
-    elif message_text in ("هاپویی", "/leaderboard", "🏆 هاپویی", "🏆 برترین‌ها", "/top"):
-        send(chat_id, leaderboard(), main_keyboard())
-
-    elif message_text in ("چالش هاپویی", "/challenge", "⚡ چالش هاپویی"):
-        send(chat_id, start_challenge(user_id, name), main_keyboard())
-
-    elif message_text in ("/profile", "👤 پروفایل"):
-        send(chat_id, profile(user_id), main_keyboard())
-
-    elif message_text in ("/daily", "🎁 جایزه روزانه"):
-        send(chat_id, daily(user_id, chat_id), main_keyboard())
-
-    elif message_text in ("/shop", "🛒 فروشگاه"):
-        send(chat_id, show_shop(user_id), main_keyboard())
-
-    elif message_text in ("/mission", "🎯 مأموریت"):
-        send(chat_id, show_mission(user_id), main_keyboard())
-
-    elif message_text in ("جایزه", "/claim"):
-        send(chat_id, claim_mission(user_id), main_keyboard())
-
-    elif message_text in ("⚔️ دوئل", "/duel"):
-        send(chat_id, duel_menu(user_id), main_keyboard())
-
-    elif message_text.startswith("دوئل "):
-        try:
-            opponent_id = int(message_text.split()[1])
-        except (ValueError, IndexError):
-            send(chat_id, "فرمت درست: دوئل <آیدی عددی>", main_keyboard())
-            return
-        send(
-            chat_id,
-            start_duel(user_id, name, opponent_id),
-            main_keyboard()
-        )
-
-    elif message_text.startswith("خرید "):
-        parts = message_text.split()
-        item = parts[1] if len(parts) > 1 else ""
-        send(chat_id, buy(user_id, item), main_keyboard())
-
-    elif message_text in ("/invite", "👥 دعوت دوستان"):
-        send(
-            chat_id,
-            f"👥 دعوت دوستان\n\nلینک دعوت:\n{invite_link(user_id)}",
-            main_keyboard()
-        )
-
-
-def main():
-    if not TOKEN:
-        print("❌ متغیر BOT_TOKEN در Render تنظیم نشده است.")
-        return
-
-    print("🐰 بات هاپویی در حال اتصال است...")
-
+@app.route("/webhook", methods=["POST"])
+def webhook():
     try:
-        me = api("getMe")
-        print("بات متصل شد:", me.get("username", "unknown"))
-        api("deleteWebhook", {"drop_pending_updates": "true"})
-
-        offset = 0
-        print("✅ بات آماده دریافت پیام است!")
-
-        while True:
-            try:
-                updates = api(
-                    "getUpdates",
-                    {"offset": offset, "timeout": 25}
-                )
-
-                for update in updates:
-                    offset = update["update_id"] + 1
-
-                    if "message" in update:
-                        try:
-                            handle_message(update["message"])
-                        except Exception as error:
-                            print("خطا در پیام:", error)
-                            traceback.print_exc()
-
-                    elif "callback_query" in update:
-                        try:
-                            handle_callback(update["callback_query"])
-                        except Exception as error:
-                            print("خطا در callback:", error)
-                            traceback.print_exc()
-
-            except Exception as error:
-                print("خطای اتصال:", error)
-                time.sleep(5)
-
-    except KeyboardInterrupt:
-        print("بات متوقف شد.")
-    except Exception as error:
-        print("خطای اصلی:", error)
-        traceback.print_exc()
-
-
-BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
+        u = request.get_json(force=True)
+        msg = u.get("message") or u.get("callback_query", {}).get("message")
+        if not msg: return jsonify({"ok": True})
+        chat_id = msg["chat"]["id"]; user = u.get("message", {}).get("from") or u.get("callback_query", {}).get("from")
+        if not user: return jsonify({"ok": True})
+        uid = user["id"]; name = user.get("first_name", "بازیکن")
+        text = (u.get("message") or {}).get("text", "").strip()
+        get_user(uid, name)
+        if text.startswith("/start"):
+            send(chat_id, "سلام! 🐰 به بات هاپ هاپ خوش اومدی!", kb())
+        elif text in ("هاپ", "هاپ هاپ", "/hop"):
+            send(chat_id, hop(uid, name), kb())
+        elif text in ("پروفایل", "/profile", "👤 پروفایل"):
+            send(chat_id, profile(uid), kb())
+        elif text in ("هاپویی", "/top", "🏆 هاپویی"):
+            send(chat_id, top(), kb())
+        elif text in ("جایزه روزانه", "/daily", "🎁 جایزه روزانه"):
+            send(chat_id, daily(uid), kb())
+        elif text in ("گیفت باکس", "/gift", "🎁 گیفت باکس"):
+            send(chat_id, gift_shop(uid), kb())
+        elif text.startswith("گیفت "):
+            send(chat_id, buy_gift(uid, text.split(" ", 1)[1].strip()), kb())
+        elif text in ("قرعه‌کشی", "/lottery", "🎰 قرعه‌کشی"):
+            send(chat_id, lottery(uid), kb())
+        elif text in ("کار", "/work", "💼 کار"):
+            send(chat_id, work(uid), kb())
+        elif text in ("حیوان خانگی", "/pet", "🐾 حیوان خانگی"):
+            send(chat_id, pet(uid), kb())
+    except Exception as e:
+        print("err:", e); traceback.print_exc()
+    return jsonify({"ok": True})
 
 if __name__ == "__main__":
-    main()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
