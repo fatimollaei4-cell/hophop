@@ -171,7 +171,8 @@ def give_hop(uid, name):
     if th == 1000: add_achievement(uid, "هزار هاپ")
     if tp >= 5000: add_achievement(uid, "امتیاز بالا")
     DB.commit(); maybe_backup()
-    return f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز\n🪙 {gain} سکه\n🔋 -۵ انرژی{event_text}"def profile(uid):
+    return f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز\n🪙 {gain} سکه\n🔋 -۵ انرژی{event_text}"
+    def profile(uid):
     refill_energy(uid); row = get_user_row(uid)
     if not row: return "هنوز پروفایلی نداری!"
     name, points, coins, hops, level, energy, mult, invites, _, pet, pet_level, _, luck, shield, go, achs = row
@@ -412,7 +413,8 @@ def handle_callback(cb):
         result = give_hop(uid, name); mission_hop_update(uid); cr = update_challenge(uid)
         edit(chat_id, mid, result, main_keyboard())
         if cr: send(chat_id, cr, main_keyboard())
-    answer_callback(cid)def handle_message(message):
+    answer_callback(cid)
+    def handle_message(message):
     chat_id = message["chat"]["id"]; user = message.get("from", {})
     uid = user.get("id")
     if uid is None: return
