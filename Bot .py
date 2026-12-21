@@ -1,11 +1,46 @@
-import os, json, time, sqlite3, random, traceback
+پimport os, json, time, sqlite3, random, traceback
 from flask import Flask, request, jsonify
 import urllib.request, urllib.parse, urllib.error
 
 TOKEN = os.environ.get("BOT_TOKEN", "9082106805:AAETWDcT3VL2wQmiRNCXg_ZXtC_p4T1qjnc")
 API_URL = "https://api.telegram.org/bot" + TOKEN + "/"
+BACKUP_CHANNEL_ID = -1005785120296
 app = Flask(__name__)
-DB = sqlite3.connect("hophop.db", check_same_thread=False)
+DB_PATH = "hophop.db"
+
+# --- بکاپ و بازگردانی از کانال تلگرام ---
+def backup_db():
+    if not os.path.exists(DB_PATH): return
+    try:
+        boundary = "----HopHopBoundary"
+        with open(DB_PATH, "rb") as f: data = f.read()
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{BACKUP_CHANNEL_ID}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"hophop.db\"\r\n"
+                f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(API_URL + "sendDocument", data=body,
+                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        urllib.request.urlopen(req, timeout=30)
+    except Exception as e: print("backup err:", e)
+
+def restore_db():
+    try:
+        with urllib.request.urlopen(API_URL + "getUpdates?offset=-1", timeout=30) as r:
+            res = json.loads(r.read().decode())
+        for u in res.get("result", []):
+            msg = u.get("message") or u.get("channel_post") or {}
+            doc = msg.get("document")
+            if doc and doc.get("file_name") == "hophop.db":
+                with urllib.request.urlopen(API_URL + f"getFile?file_id={doc['file_id']}", timeout=30) as r2:
+                    fp = json.loads(r2.read().decode())["result"]["file_path"]
+                with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{fp}", timeout=30) as r3:
+                    open(DB_PATH, "wb").write(r3.read())
+                print("دیتابیس برگشت")
+                return
+    except Exception as e: print("restore err:", e)
+
+if not os.path.exists(DB_PATH): restore_db()
+
+DB = sqlite3.connect(DB_PATH, check_same_thread=False)
 
 DB.execute("""CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY, name TEXT, points INTEGER DEFAULT 0, coins INTEGER DEFAULT 0,
@@ -76,8 +111,7 @@ def top():
     return "🏆 برترین‌های هاپویی:\n\n" + "\n".join(f"{i}. {r[0]} — {r[1]}" for i, r in enumerate(rows, 1))
 
 def daily(uid):
-    cur = DB.cursor(); cur.execute("SELECT last_hop FROM users WHERE user_id=?", (uid,))
-    now = time.time(); today = time.strftime("%Y-%m-%d")
+    cur = DB.cursor(); today = time.strftime("%Y-%m-%d")
     cur.execute("CREATE TABLE IF NOT EXISTS daily (user_id INTEGER PRIMARY KEY, day TEXT)")
     cur.execute("SELECT day FROM daily WHERE user_id=?", (uid,)); row = cur.fetchone()
     if row and row[0] == today: return "🎁 جایزه امروزت رو گرفتی!"
@@ -102,7 +136,7 @@ def gift_shop(uid):
     return txt
 
 def buy_gift(uid, name):
-    if name not in GIFTS: return "❌ اسم گیفت نامعتبر! (عادی، ویژه، حماسی، فوق‌العاده، افسانه‌ای)"
+    if name not in GIFTS: return "❌ اسم گیفت نامعتبر!"
     cost, st, tag, desc, rewards = GIFTS[name]
     cur = DB.cursor(); cur.execute("SELECT points FROM users WHERE user_id=?", (uid,)); pts = cur.fetchone()[0]
     if pts < cost: return f"❌ پوینت کافی نداری! نیاز: {cost}"
