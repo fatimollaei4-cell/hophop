@@ -1,4 +1,4 @@
-پimport os, json, time, sqlite3, random, traceback
+import os, json, time, sqlite3, random, traceback
 from flask import Flask, request, jsonify
 import urllib.request, urllib.parse, urllib.error
 
@@ -8,7 +8,6 @@ BACKUP_CHANNEL_ID = -1005785120296
 app = Flask(__name__)
 DB_PATH = "hophop.db"
 
-# --- بکاپ و بازگردانی از کانال تلگرام ---
 def backup_db():
     if not os.path.exists(DB_PATH): return
     try:
@@ -34,14 +33,12 @@ def restore_db():
                     fp = json.loads(r2.read().decode())["result"]["file_path"]
                 with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{fp}", timeout=30) as r3:
                     open(DB_PATH, "wb").write(r3.read())
-                print("دیتابیس برگشت")
                 return
     except Exception as e: print("restore err:", e)
 
 if not os.path.exists(DB_PATH): restore_db()
 
 DB = sqlite3.connect(DB_PATH, check_same_thread=False)
-
 DB.execute("""CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY, name TEXT, points INTEGER DEFAULT 0, coins INTEGER DEFAULT 0,
     hops INTEGER DEFAULT 0, last_hop REAL DEFAULT 0, energy INTEGER DEFAULT 100,
@@ -96,6 +93,7 @@ def hop(uid, name):
         gain *= 2; ev = "\n🌟 شهاب! دو برابر!"
     cur.execute("UPDATE users SET points=points+?,coins=coins+?,hops=hops+1,energy=energy-5,last_hop=? WHERE user_id=?",
                 (gain, gain, now, uid)); DB.commit()
+    maybe_backup()
     return f"🐰 هاپ هاپ!\n⭐ {gain} امتیاز\n🪙 {gain} سکه\n🔋 -۵ انرژی{ev}"
 
 def profile(uid):
@@ -117,6 +115,7 @@ def daily(uid):
     if row and row[0] == today: return "🎁 جایزه امروزت رو گرفتی!"
     cur.execute("INSERT OR REPLACE INTO daily VALUES (?,?)", (uid, today))
     cur.execute("UPDATE users SET coins=coins+20,points=points+10 WHERE user_id=?", (uid,)); DB.commit()
+    maybe_backup()
     return "🎁 جایزه روزانه!\n🪙 ۲۰ سکه\n⭐ ۱۰ امتیاز"
 
 GIFTS = {
@@ -146,7 +145,7 @@ def buy_gift(uid, name):
         cur.execute("UPDATE users SET points=points+? WHERE user_id=?", (amount, uid)); rew = f"⭐ {amount} پوینت"
     else:
         cur.execute("UPDATE users SET coins=coins+? WHERE user_id=?", (amount, uid)); rew = f"🪙 {amount} سکه"
-    DB.commit()
+    DB.commit(); maybe_backup()
     return f"{st} گیفت {name} باز شد!\n🏷 {tag}\n📝 {desc}\n\n🎉 جایزه: {rew}"
 
 def lottery(uid):
